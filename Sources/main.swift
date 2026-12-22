@@ -4,13 +4,14 @@ import Foundation
 //
 //   (no flags)        live: system audio -> fullscreen
 //   --synthetic       built-in test music instead of system audio (silent, needs no permission)
+//   --mind            a reasoning model at work instead of music: events on stdin, sent by mind-tap.sh
 //   --windowed        start in a window instead of fullscreen
 //   --display N       which screen to perform on (0 = main)
 //   --dance NAME      which dance: threads (default) or film; Space switches while it runs
 //   --probe           check that system audio can be captured, report, and quit
 //   --tap-with-output fallback capture layout, if --probe reports no callbacks (read in SystemAudioTap)
-//   --selftest        run the audio-analysis self-check, exit 0 or 1
-//   --snapshot DIR    render stills offline as PNGs   [--scripted] [--dance NAME] [--size WxH] [--at s,s,...]
+//   --selftest        run the self-checks (audio analysis, then mind), exit 0 or 1
+//   --snapshot DIR    render stills offline as PNGs   [--scripted | --mind] [--dance NAME] [--size WxH] [--at s,s,...]
 //
 // Unknown arguments are ignored: macOS adds its own when it launches an app.
 
@@ -55,11 +56,22 @@ func scriptedSource() -> (Double) -> Features {
     }
 }
 
+/// The scripted test thought in Mind.swift, played on the frames' own clock.
+func testThoughtSource() -> (Double) -> Features {
+    let mind = Mind()
+    Mind.testThought().forEach { mind.push($0) }
+    return { dt in mind.advance(dt: dt) }
+}
+
+let mindMode = flag("--mind")
 let dance = value("--dance") ?? "threads"
 if dance != "threads" && dance != "film" { fputs("lightdancer: no dance called \(dance); dancing threads\n", stderr) }
 let film = dance == "film"
 
-if flag("--selftest") { exit(runSelfTest() ? 0 : 1) }
+if flag("--selftest") {
+    let audio = runSelfTest(), mind = runMindSelfTest()   // run both, whatever the first says
+    exit(audio && mind ? 0 : 1)
+}
 if flag("--probe") { runProbe() }
 
 if let dir = value("--snapshot") {
@@ -69,12 +81,23 @@ if let dir = value("--snapshot") {
         fputs("lightdancer: bad --size or --at\n", stderr)
         exit(2)
     }
-    let source = flag("--scripted") ? scriptedSource() : synthSource()
+    let source = mindMode ? testThoughtSource() : (flag("--scripted") ? scriptedSource() : synthSource())
     exit(runSnapshot(dir: dir, width: size[0], height: size[1], times: times, film: film, source: source) ? 0 : 1)
 }
 
 let windowed = flag("--windowed")
 let display = value("--display").flatMap { Int($0) }
+
+if mindMode {
+    // Before the audio tap exists, so mind mode never asks for the audio permission.
+    let mind = Mind()
+    runApp(source: { dt in mind.advance(dt: dt) }, display: display, windowed: windowed, film: film) {
+        Thread.detachNewThread {
+            while let line = readLine() { mind.push(line: line) }
+            mind.close()             // the tap ended (or there never was one): withdraw to the ember
+        }
+    }
+}
 
 if flag("--synthetic") {
     runApp(source: synthSource(), display: display, windowed: windowed, film: film, didLaunch: {})
