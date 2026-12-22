@@ -64,7 +64,7 @@ final class Mind {
     static let kickTau = 0.2, kickMerge = 0.12               // calls this close together are one hit
     static let snapTau = 0.1, snapOK = 0.4, snapFailed = 1.0
     static let frictionStep = 0.35, frictionTau = 20.0       // each failed result, and how long it lingers
-    static let unresolvedTau = 5.0, orderTau = 0.5
+    static let unresolvedTau = 8.0, orderTau = 0.5      // real sessions: half of all stretches before a commitment last 5.5 s or less
     static let work = ["say", "write", "run", "search", "read"]   // the circle of work, neighbours related
     static let workTau = 6.0, wanderTau = 5.0, toneTau = 2.0   // workTau: how long a kind of work colours what follows
     static let hueOfSay = 0.32, hueHold = 0.05               // amber as built; below this clarity the hue holds

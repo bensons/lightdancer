@@ -27,12 +27,13 @@ Flags go after `--args`, for example
 ## Flags
 
 - `--synthetic`   built-in test music; silent, needs no permission
+- `--mind`        a Claude Code session instead of music; `./mind-tap.sh` starts it (see Mind mode)
 - `--windowed`    1280x720 window instead of fullscreen
 - `--display N`   screen to perform on (0 = main); a bad number falls back to main
 - `--dance NAME`  which dance: `threads` (default) or `film`; a bad name falls back to threads
 - `--probe`       check that system audio can be captured, report, and quit
-- `--selftest`    run the audio-analysis self-check
-- `--snapshot DIR`  render stills as PNGs (`--scripted`, `--dance NAME`, `--size WxH`, `--at s,s,...`)
+- `--selftest`    run the self-checks: audio analysis, then mind mode
+- `--snapshot DIR`  render stills as PNGs (`--scripted` or `--mind`, `--dance NAME`, `--size WxH`, `--at s,s,...`)
 
 ## Keys
 
@@ -47,6 +48,31 @@ Flags go after `--args`, for example
 - `film`: the same body seen as if shot on film through an old wide lens. The picture is a
   letterboxed strip with scan lines; light leaves the threads sideways as streaks in the opposite
   colour and drains to both edges; a kick sends out two upright bars instead of a ring.
+
+## Mind mode
+
+With `--mind` the light answers a Claude Code session at work instead of music. A tool call leaving
+is the kick and its result coming back is the snare. Time spent without committing to anything is
+turbulence, and it settles into arcs when something is done. Failed results roughen the body.
+
+    ./mind-tap.sh                  follow the most recently active session on this Mac
+    ./mind-tap.sh --replay FILE    perform a finished session; waits over 20 s are shortened
+    ./mind-tap.sh --check          check the transcript filter against a built-in sample
+
+Flags for the app go after `--`, for example `./mind-tap.sh -- --windowed --dance film`.
+Session files are the `.jsonl` files in the folders under `~/.claude/projects`.
+
+- The colour is the kind of work: speaking to you is amber, writing rose, running commands violet,
+  searching blue, reading mint. Mixed work, or a long thought, pales it.
+- It reads timing and structure only: when a step lands, what kind it is, how much came back and
+  whether it failed. No text, tool input, tool name or path leaves the script.
+  `./mind-tap.sh --check FILE` tests that on any session file.
+- It is not a view into the model's thoughts. The reasoning text is not in the transcript at all.
+- The light runs a little behind the work: Claude Code writes a response's records when the response
+  ends, so the kick lands as a tool call starts, not while it is being composed.
+- It needs no audio permission. On macOS 14 install `jq` first (`brew install jq`); macOS 15 and
+  later ship it.
+- If you start a new session, restart the script: it keeps following the file it began with.
 
 ## Permission trouble
 

@@ -11,7 +11,8 @@ import Foundation
 //   --probe           check that system audio can be captured, report, and quit
 //   --tap-with-output fallback capture layout, if --probe reports no callbacks (read in SystemAudioTap)
 //   --selftest        run the self-checks (audio analysis, then mind), exit 0 or 1
-//   --snapshot DIR    render stills offline as PNGs   [--scripted | --mind] [--dance NAME] [--size WxH] [--at s,s,...]
+//   --snapshot DIR    render stills offline as PNGs   [--scripted | --mind [--stdin]] [--dance NAME] [--size WxH] [--at s,s,...]
+//                     --mind renders the scripted test thought; with --stdin, the events piped in (a replay)
 //
 // Unknown arguments are ignored: macOS adds its own when it launches an app.
 
@@ -56,10 +57,16 @@ func scriptedSource() -> (Double) -> Features {
     }
 }
 
-/// The scripted test thought in Mind.swift, played on the frames' own clock.
-func testThoughtSource() -> (Double) -> Features {
+/// For stills of mind mode, played on the frames' own clock: the scripted test thought in Mind.swift,
+/// or (piped) every event on stdin, read to its end before the first frame.
+func thoughtSource(piped: Bool) -> (Double) -> Features {
     let mind = Mind()
-    Mind.testThought().forEach { mind.push($0) }
+    if piped {
+        while let line = readLine() { mind.push(line: line) }
+        mind.close()
+    } else {
+        Mind.testThought().forEach { mind.push($0) }
+    }
     return { dt in mind.advance(dt: dt) }
 }
 
@@ -81,7 +88,7 @@ if let dir = value("--snapshot") {
         fputs("lightdancer: bad --size or --at\n", stderr)
         exit(2)
     }
-    let source = mindMode ? testThoughtSource() : (flag("--scripted") ? scriptedSource() : synthSource())
+    let source = mindMode ? thoughtSource(piped: flag("--stdin")) : (flag("--scripted") ? scriptedSource() : synthSource())
     exit(runSnapshot(dir: dir, width: size[0], height: size[1], times: times, film: film, source: source) ? 0 : 1)
 }
 
