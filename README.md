@@ -29,15 +29,24 @@ Flags go after `--args`, for example
 - `--synthetic`   built-in test music; silent, needs no permission
 - `--windowed`    1280x720 window instead of fullscreen
 - `--display N`   screen to perform on (0 = main); a bad number falls back to main
+- `--dance NAME`  which dance: `threads` (default) or `film`; a bad name falls back to threads
 - `--probe`       check that system audio can be captured, report, and quit
 - `--selftest`    run the audio-analysis self-check
-- `--snapshot DIR`  render stills as PNGs (`--scripted`, `--size WxH`, `--at s,s,...`)
+- `--snapshot DIR`  render stills as PNGs (`--scripted`, `--dance NAME`, `--size WxH`, `--at s,s,...`)
 
 ## Keys
 
 - Esc or Q: quit
 - F: toggle fullscreen
 - D: show or hide the feature meters
+- Space: switch between the two dances
+
+## Dances
+
+- `threads`: one body of glowing threads on black.
+- `film`: the same body seen as if shot on film through an old wide lens. The picture is a
+  letterboxed strip with scan lines; light leaves the threads sideways as streaks in the opposite
+  colour and drains to both edges; a kick sends out two upright bars instead of a ring.
 
 ## Permission trouble
 

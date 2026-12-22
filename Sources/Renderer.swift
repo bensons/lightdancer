@@ -18,6 +18,7 @@ private struct PresentParams {
 final class Renderer: NSObject, MTKViewDelegate {
     var source: (Double) -> Features = { _ in Features() }
     var debug = false   // feature meters overlay
+    var film = false    // the film look (--dance film) in place of the threads
 
     static let targetFormat = MTLPixelFormat.bgra8Unorm_srgb
     private static let fieldRows = 540
@@ -183,7 +184,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         func ring(_ i: Int) -> SIMD4<Float> {
             i < kicks.count ? SIMD4(Float(time - kicks[i].t), kicks[i].hit, 0, 0) : SIMD4()
         }
-        lp.e = SIMD4(reach, levelSm, 0, 0); lp.wob = wob
+        lp.e = SIMD4(reach, levelSm, film ? 1 : 0, 0); lp.wob = wob
         lp.r0 = ring(0); lp.r1 = ring(1); lp.r2 = ring(2); lp.r3 = ring(3)
         bytes(lp) { pass(cb, light[1 - li], lightPSO, [field[fi], light[li]], $0) }
         li = 1 - li
@@ -192,7 +193,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         cb.makeBlitCommandEncoder().map { $0.generateMipmaps(for: light[li]); $0.endEncoding() }
         var pp = PresentParams()
         pp.a = SIMD4(Float(w), Float(h), Float(time.truncatingRemainder(dividingBy: 100_000)), debug ? 1 : 0)
-        pp.b = SIMD4(f.hue, f.presence, 0, Float(bitPattern: frameCount))
+        pp.b = SIMD4(f.hue, f.presence, film ? 1 : 0, Float(bitPattern: frameCount))
         pp.f0 = SIMD4(f.presence, f.level, f.bass, f.mid)
         pp.f1 = SIMD4(f.treble, f.kick, f.kickHit, f.snap)
         pp.f2 = SIMD4(f.centroid, f.hue, f.clarity, f.order)
@@ -312,12 +313,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 }
 
 /// Simulates from t = 0 at 60 frames per second and writes a PNG into `dir` at each of `times` (seconds).
-func runSnapshot(dir: String, width: Int, height: Int, times: [Double], source: (Double) -> Features) -> Bool {
+func runSnapshot(dir: String, width: Int, height: Int, times: [Double], film: Bool, source: (Double) -> Features) -> Bool {
     guard let dev = MTLCreateSystemDefaultDevice() else {
         print("snapshot: no Metal device (inside a sandbox?)")
         return false
     }
     guard let r = Renderer(device: dev) else { print("snapshot: renderer failed to start"); return false }
+    r.film = film
     return withoutActuallyEscaping(source) { src in
         r.source = src
         defer { r.source = { _ in Features() } }

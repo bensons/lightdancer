@@ -6,7 +6,7 @@ private final class Quitter: NSObject, NSApplicationDelegate {
 }
 
 /// Opens the performance window and runs the app. `didLaunch` runs once the app has finished launching.
-func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Bool,
+func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Bool, film: Bool,
             didLaunch: @escaping () -> Void) -> Never {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
@@ -50,6 +50,7 @@ func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Boo
         exit(1)
     }
     renderer.source = source
+    renderer.film = film
 
     let activity = ProcessInfo.processInfo.beginActivity(
         options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Lightdancer performance")
@@ -59,6 +60,7 @@ func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Boo
         case "\u{1b}", "q": NSApp.terminate(nil)
         case "f": window.toggleFullScreen(nil)
         case "d": renderer.debug.toggle()
+        case " ": renderer.film.toggle()
         default: return event
         }
         return nil

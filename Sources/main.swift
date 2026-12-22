@@ -6,10 +6,11 @@ import Foundation
 //   --synthetic       built-in test music instead of system audio (silent, needs no permission)
 //   --windowed        start in a window instead of fullscreen
 //   --display N       which screen to perform on (0 = main)
+//   --dance NAME      which dance: threads (default) or film; Space switches while it runs
 //   --probe           check that system audio can be captured, report, and quit
 //   --tap-with-output fallback capture layout, if --probe reports no callbacks (read in SystemAudioTap)
 //   --selftest        run the audio-analysis self-check, exit 0 or 1
-//   --snapshot DIR    render stills offline as PNGs   [--scripted] [--size WxH] [--at s,s,...]
+//   --snapshot DIR    render stills offline as PNGs   [--scripted] [--dance NAME] [--size WxH] [--at s,s,...]
 //
 // Unknown arguments are ignored: macOS adds its own when it launches an app.
 
@@ -54,6 +55,10 @@ func scriptedSource() -> (Double) -> Features {
     }
 }
 
+let dance = value("--dance") ?? "threads"
+if dance != "threads" && dance != "film" { fputs("lightdancer: no dance called \(dance); dancing threads\n", stderr) }
+let film = dance == "film"
+
 if flag("--selftest") { exit(runSelfTest() ? 0 : 1) }
 if flag("--probe") { runProbe() }
 
@@ -65,18 +70,18 @@ if let dir = value("--snapshot") {
         exit(2)
     }
     let source = flag("--scripted") ? scriptedSource() : synthSource()
-    exit(runSnapshot(dir: dir, width: size[0], height: size[1], times: times, source: source) ? 0 : 1)
+    exit(runSnapshot(dir: dir, width: size[0], height: size[1], times: times, film: film, source: source) ? 0 : 1)
 }
 
 let windowed = flag("--windowed")
 let display = value("--display").flatMap { Int($0) }
 
 if flag("--synthetic") {
-    runApp(source: synthSource(), display: display, windowed: windowed, didLaunch: {})
+    runApp(source: synthSource(), display: display, windowed: windowed, film: film, didLaunch: {})
 }
 
 let tap = SystemAudioTap { samples, rate in analyzer.push(samples, sampleRate: rate) }
-runApp(source: { dt in analyzer.advance(dt: dt) }, display: display, windowed: windowed) {
+runApp(source: { dt in analyzer.advance(dt: dt) }, display: display, windowed: windowed, film: film) {
     // Started after launch so the permission prompt belongs to a running app.
     do { try tap.start() } catch {
         fputs("lightdancer: could not capture system audio: \(error)\n" +

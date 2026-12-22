@@ -235,3 +235,37 @@ gold and rose filaments with dark gaps, the body running off the top and bottom 
 
 Not yet verified by a person: live audio capture, the fullscreen window, a second display, and how the
 piece moves over minutes of real music.
+
+## The film dance (added 2026-12-21)
+
+A second look for the same body, chosen with `--dance film` or the Space key. `threads` stays the
+default and renders byte-identical stills to before. The brief was the feel of an abstract film title
+sequence: light on black, sideways smear, scan lines, a warm core with a cool fringe, heavy grain.
+
+The field, the senses and `Features` are untouched, so it works with any source. The look is two
+branches in `fs_light` and `fs_present`, switched by `lp.e.z` and `pp.b.z`. Structure still comes
+only from the field: nothing draws bars or lobes from bass, mid or treble.
+
+- **Picture**: a 2.39:1 strip; black bars above and below. The body is squeezed to the strip's height
+  and fades into its top and bottom edges.
+- **Scan lines**: emission falls to 0.3 between lines; pitch 6 px at 1080p.
+- **Streaks**: the previous light slides outward along its own line at `0.02 + 0.30 |x|` screen widths
+  per second, times `0.6 + 0.8 u` per line. Only light a thread emitted last frame seeds a streak (the
+  light texture's alpha marks it): `0.5 (peak - 0.3)`, in the opposite colour `palette(hp + 0.5)`. A
+  streak falls with tau 0.15 s to its line's level `0.25 (0.1 + 2 u^3)` and then lingers with tau
+  2.5 s. So beside each thread there is a bright fringe, and each line carries its own long dim record.
+- **Kick**: the ring becomes two upright bars leaving the centre; the ghost is doubled and fades
+  toward the top and bottom.
+- **Rest**: the ember sits on a faint hairline.
+- **Lens and stock**: red and blue fringe sideways by 0.4 %; 0.3 of the first mip for softness; a red
+  halation of 0.2 from mips 3 to 5; grain 4/255 where the original has 1.5/255.
+
+Two rules are bent on purpose, for this dance only: the picture uses a hue and its opposite at once
+(the original uses neighbouring hues, with the opposite only in the fog), and the frame is letterboxed.
+
+Measured as above: mean luminance swings by 0.002 across one beat when freshly awake and by 0.004
+warmed up (`LD_AGE=1`), no clipped pixels, no non-finite values with a stalled frame (`LD_STALL=600`).
+
+Not yet verified by a person: the look in motion, on live music, and at a 120 Hz refresh rate. The
+streak speed and decay are written per second; the softening of a streak as it travels comes from
+resampling and is slightly stronger at higher frame rates.
