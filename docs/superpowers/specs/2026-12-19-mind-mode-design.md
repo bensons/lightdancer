@@ -1,7 +1,7 @@
 # Lightdancer mind mode: design
 
-Status: approved 2026-12-21. Size: a small change (one new Swift file, one flag, one script; renderer
-and shaders untouched).
+Status: built 2026-12-21. Where the build differs from the text below, "As built" near the end is right.
+Size: a small change (one new Swift file, one flag, one script; renderer and shaders untouched).
 
 An optional mode, `--mind`, in which the light answers a reasoning model at work instead of music.
 
@@ -215,6 +215,100 @@ An agent loop is act, answer, act, answer. In this mapping that is kick, snare, 
   stays up until the next prompt; find out and say so.
 - That the six palette colours are evenly spaced, which the five hue targets assume.
 - Calibration of every constant against snapshots and one replayed session.
+
+## As built (2026-12-21)
+
+Files: `Sources/Mind.swift`, the `--mind` branch in `Sources/main.swift`, `mind-tap.sh`. The renderer,
+the shaders, `Features` and the analyzer are unchanged; the threads dance renders byte-identical stills.
+
+### The filter, as it turned out
+
+- A turn opens on a prompt typed by a person, on an `api-request` record from the main loop, or on any
+  assistant record that arrives while the turn is closed. Compaction summaries and meta records look
+  like prompts and are skipped: in this project's transcript a compaction summary landed 55 minutes
+  after the work ended, and would have held the light up for almost three days.
+- A turn closes on an assistant record whose response is final (its `stop_reason` is neither `tool_use`
+  nor `pause_turn`), unless that record is the thinking block, which is written before the text of the
+  same response; on a `system` record of subtype `turn_duration`; and on the interruption marker.
+- A result never opens a turn. If a result is written after an interruption marker, opening on it
+  would leave the light up.
+- One response is several records, one per block, each repeating the response's totals. Its thinking
+  tokens ride on its first think step. The rest of its output rides on its first visible step, which
+  may be a tool call: so a step of any kind can carry `tokens`, and writing a long file flows more
+  than a one-line search. Which block the tokens belong to within one response is not recorded.
+- There is one think step per thinking block. `ms` is sent and `Mind` does not use it.
+- Server-side tools (the advisor) resolve inside one response and have no result record. They send
+  nothing.
+- `tok` is read by `Mind` as tokens only. Nothing sends it yet.
+
+### When records land
+
+Measured for 15 minutes on a live session, as the delay between a record's own timestamp and its
+arrival at a follower:
+
+| Record | Delay |
+|--------|-------|
+| `api-request` (a request to the model leaves) | 43 ms on average, at most 101 ms |
+| Tool result | 216 ms on average, at most 1.6 s |
+| Assistant `tool_use` | 0.1 to 2.6 s, 0.5 s on average |
+| Assistant `text` | 2.4 to 26 s |
+| Assistant `thinking` | 1.2 to 108 s, 14 s on average |
+
+Every record of one response is written when the response ends. So the light knows within a tenth of
+a second that work has begun, sees nothing while the response is produced, and receives the thought,
+the words and the calls together at its end. That is the design's picture: turbulence grows while
+nothing has landed, and the landing is a ring and a return of order. A replay reproduces the same
+order, because the file is in arrival order and the replay clock never runs backwards.
+
+### An interrupted turn
+
+Not found: no transcript on this machine that I was given contains one. The filter closes the turn on
+a user record that begins `[Request interrupted`, the marker Claude Code is known to write; this is
+untested against a real interruption. If no such record is written, the light stays up until the next
+prompt closes and reopens it. Restarting the tap clears it.
+
+### Constants
+
+The palette has six evenly spaced stops, so `0.32 + k / 5` lands on: say amber, write rose, run violet
+(toward blue), search blue (toward cyan), read mint.
+
+| Constant | Draft | Built | Why |
+|----------|-------|-------|-----|
+| Memory of the kind of work (`workTau`) | 10 s | 6 s | At 10 s the hue moved 0.056 of a turn across 23.9 to 27.9 s, under the 0.08 this design requires; now 0.095 |
+| Time without a commitment (`unresolvedTau`) | 5 s | 8 s | In two real sessions half of all stretches before a commitment last 5.5 s or less (three quarters: 10 to 21 s; longest 352 s). At 5 s routine work was a constant boil. 12 s fails the 11.9 s check below |
+| Level of the fullest flow (`flowLevel`) | 1 | 0.8 | The groove's mean luminance was 0.06 against 0.03 to 0.04 for the music score; now 0.035 to 0.040 |
+| Bass of a steady intake (`intakeSwell`) | 1 | 0.55 | Auto gain held bass near 1 and the body outgrew a 16:9 screen |
+| `clarity` | `abs(T)` | `1.6 abs(T)` | The analyzer scales its own tonal vector by 1.6; without it every section was pale |
+| What resets `u` | Any step | `say` and tool calls | A thought ending commits to nothing |
+| Auto-gain floors | not given | 3 (flow), 4 (intake), in log units | So a 20-token step is not amplified to full |
+
+The blend `0.7 order + 0.3 clarity` on the test thought, as measured: 0.278 at 11.9 s, 0.982 at 20 s,
+0.250 at 31.9 s.
+
+### Checked
+
+- `--selftest`: nine mind checks after the eight audio checks, all passing. They include the design's
+  five assertions, a burst of 600 events in one frame, lines that are not events, a tool call whose
+  result never comes, a 10 s stall and the end of input.
+- Beat rule (limit 0.02), 21 stills across one second at 1280x720: 0.0046 on the groove, 0.0125 on
+  the failed results, where `snap` reaches 1.0.
+- `./mind-tap.sh --check`: the filter's output for 28 hand-written lines matches a hand-written list
+  of 20 events and a hand-computed replay clock; a record appended to a followed file comes out as an
+  event within a second and following ends when the reader exits. Two deliberate breakages fail it:
+  a filter that sends a tool name, and `jq` without `--unbuffered` (the event arrives after 6 s).
+- `./mind-tap.sh --check FILE` on a finished session and on a running one: counts agree, and no event
+  holds anything but kinds, counts, sizes, durations and booleans.
+- `./mind-tap.sh --replay FILE -- --snapshot DIR --stdin`: a real finished session through the whole
+  pipe to stills. The light rises with each turn, returns to the ember between them, and is violet for
+  a session that mostly ran commands.
+- Built and tested with jq 1.7.1 on macOS 27.2 against transcripts written by Claude Code 2.1.353.
+
+### Not checked: needs a person
+
+- The live window: `./mind-tap.sh` beside a working session, with `D` for the meters.
+- A replay in motion, and 120 Hz.
+- An interrupted turn, a session that uses subagents, a session from another Claude Code version, and
+  an older `jq` on macOS 14.
 
 ## Later
 
