@@ -1,6 +1,7 @@
 # Lightdancer mind mode: design
 
-Status: built 2026-12-21. Where the build differs from the text below, "As built" near the end is right.
+Status: built 2026-12-21, made native 2026-12-22. Where the build differs from the text below, the later
+sections "As built" and "Native modes" are right, and "Native modes" outranks "As built".
 Size: a small change (one new Swift file, one flag, one script; renderer and shaders untouched).
 
 An optional mode, `--mind`, in which the light answers a reasoning model at work instead of music.
@@ -340,6 +341,65 @@ Known and left alone:
 - A replay in motion, and 120 Hz.
 - An interrupted turn, a session that uses subagents, a session from another Claude Code version, and
   an older `jq` on macOS 14.
+
+## Native modes (2026-12-22)
+
+Asked for after the first build: the mode integrated natively, and modes chosen on the command line
+and by key press while the app runs.
+
+### What changed
+
+- **Modes.** What the light answers is a mode: `music`, `mind` or `test` (the built-in test music).
+  `--mode NAME` chooses one at launch and the keys 1, 2 and 3 choose one while it runs. Space still
+  switches the look (`threads` or `film`): the look and the mode are independent. `--mind` and
+  `--synthetic` remain as older spellings.
+- **The app reads the session itself.** `Sources/Transcript.swift` holds the reader (the old filter,
+  ported to Swift), a follower with a thread of its own, and the search for the newest session.
+  `open build/Lightdancer.app --args --mode mind` now works with no script, no `jq` and no child
+  process.
+- **This reverses a decision above.** The draft kept knowledge of the transcript format out of the
+  binary ("the binary should not know it"). It is now in the binary, at the user's request, and still
+  in exactly one place.
+- **Removed:** `mind-tap.sh`, the `jq` filter, and the event lines on stdin (`--stdin`, and with them
+  the "Events" wire format above). `MindEvent` is now internal. It has no field that can hold text,
+  so "timing and structure only" holds by its type.
+- **Kept, natively:** `--replay FILE`, `--session FILE` and `--check FILE`. The script's built-in
+  sample (46 lines, 41 expected events, a hand-computed clock) is now part of `--selftest`.
+
+### How switching works
+
+- Entering a mode leaves the last one first and starts the new one from rest: a fresh analyzer, a
+  fresh `Mind`, the test music from its top. Nothing runs behind the mode that is showing, so no
+  backlog lands as a burst on return and no stale brightness pops back.
+- System audio is captured only in `music`. The capture starts on entry and stops on leaving, so the
+  permission prompt appears the first time `music` is entered and never for the other modes.
+- `mind` picks the newest session each time it is entered. Pressing 2 again follows a newer session.
+- The follower reads on its own thread, 50 ms after the last read came back empty. It starts at the
+  end of the file and hands on whole lines only: Claude Code may be halfway through writing one.
+- The renderer asks one object (`Stage`) for its features. A key press swaps the source inside it
+  under a lock, so it does not matter which thread draws.
+- No words are drawn. The window's title names the mode and a line is printed to stdout.
+
+### Checked
+
+- Before the `jq` filter was removed, it and the Swift reader were run over frozen copies of two real
+  sessions: 48 of 48 and 600 of 600 events agree, kinds, counts and clock to the millisecond.
+- `--snapshot DIR --replay FILE` gives stills byte-identical to the script's replay (5 of 5). The
+  threads, film, test-music and test-thought stills are byte-identical to before (6 of 6, 3 of 3,
+  3 of 3, 8 of 8).
+- `--selftest`: 24 checks pass. Eight audio, eleven mind, four for the session reader (the sample;
+  which file is newest, skipping subagent files; following a file that grows, half a line at a time,
+  then stopping; a whole file replayed and counted), and one for the mode keys.
+- Deliberate breakages: 18 of the reader and 12 of `Mind`. Each fails a check.
+- `--check FILE` agrees with both real sessions.
+
+### Not checked: needs a person
+
+- The number keys in a running window, the window's title, and the look of a switch.
+- The audio capture stopping and starting again as `music` is left and re-entered, and when the
+  permission prompt appears.
+- `mind` following a live session inside the real app. The follower is tested against a file that
+  grows, not against Claude Code writing one.
 
 ## Later
 

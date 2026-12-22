@@ -1,10 +1,11 @@
 import Foundation
 
 // Mind mode: the light answers a reasoning model at work instead of music.
-// mind-tap.sh sends one small JSON event per line; Mind turns them into the same Features the analyzer makes.
-// It sees timing and structure only: when a step lands, what kind it is, how much came back, whether it failed.
+// Transcript.swift reads a Claude Code session and sends events; Mind turns them into the same Features the
+// analyzer makes. It sees timing and structure only: when a step lands, what kind it is, how much came back,
+// whether it failed. A MindEvent has no field that could hold text.
 
-/// One line from the tap.
+/// One thing that happened in the session.
 struct MindEvent {
     var ev: String        // "turn", "step", "obs", "tok"
     var kind = ""         // step, tok: think say write run search read other
@@ -13,49 +14,12 @@ struct MindEvent {
     var n = 0.0           // step and tok: tokens. obs: size
     var at: Double?       // seconds on Mind's clock; nil counts on arrival
 
-    static let kinds = ["think", "say", "write", "run", "search", "read", "other"]
-
     init(_ ev: String, kind: String = "", on: Bool = false, ok: Bool = true, n: Double = 0, at: Double? = nil) {
         self.ev = ev; self.kind = kind; self.on = on; self.ok = ok; self.n = n; self.at = at
     }
-
-    /// nil unless the line is a JSON object with a known `ev` and readable fields.
-    init?(line: String) {
-        guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-              let ev = o["ev"] as? String else { return nil }
-        // A count: finite, not negative, capped so that one absurd line cannot swamp the sums.
-        // A field that is missing takes its default. One that is present but unreadable drops the whole line:
-        // half of an event is not an event.
-        var unreadable = false
-        func num(_ key: String) -> Double {
-            guard let any = o[key] else { return 0 }
-            guard !(any is String), let v = (any as? NSNumber)?.doubleValue, v.isFinite, v >= 0 else { unreadable = true; return 0 }
-            return min(v, 1e9)
-        }
-        self.ev = ev
-        switch ev {
-        case "turn":
-            guard let on = o["on"] as? Bool else { return nil }
-            self.on = on
-        case "step", "tok":
-            guard let kind = o["kind"] as? String, MindEvent.kinds.contains(kind) else { return nil }
-            self.kind = kind
-            n = num(ev == "tok" ? "n" : "tokens")
-        case "obs":
-            if let any = o["ok"] {
-                guard let ok = any as? Bool else { return nil }
-                self.ok = ok
-            }
-            n = num("size")
-        default:
-            return nil
-        }
-        if o["at"] != nil { at = num("at") }
-        if unreadable { return nil }
-    }
 }
 
-/// Turns the tap's events into one Features value per frame.
+/// Turns the session's events into one Features value per frame.
 final class Mind {
     // Calibration knobs, in seconds unless noted. The design's senses table says what each one is for.
     static let presenceRise = 1.5, presenceFall = 6.0
@@ -90,11 +54,6 @@ final class Mind {
     private var w = [Double](repeating: 0, count: 5), w0 = 0.0   // weight per kind of work; w0 has no direction
     private var tre = 0.0, tim = 0.0, hue = Mind.hueOfSay
     private var visible = 0.0, reasoning = 0.0
-
-    /// Any thread. Parses and queues; drops what it cannot read.
-    func push(line: String) {
-        if let e = MindEvent(line: line) { push(e) }
-    }
 
     /// Any thread.
     func push(_ e: MindEvent) {
@@ -280,17 +239,6 @@ func runMindSelfTest() -> Bool {
     let hits6 = f6.filter { $0.kickHit > 0 }.count
     check(6, "burst", hits6 == 1 && f6.allSatisfy(inRange), "kickHit frames=\(hits6) in range=\(f6.allSatisfy(inRange))")
 
-    // Lines that are not events.
-    let m7 = Mind()
-    for line in ["", "nonsense", "{", "[1]", "{}", #"{"ev":"nope"}"#, #"{"ev":"step"}"#, #"{"ev":"turn"}"#,
-                 #"{"ev":"obs","size":"big","ok":3}"#, #"{"ev":"obs","ok":"yes"}"#, #"{"ev":"obs","size":-4}"#,
-                 #"{"ev":"step","kind":"run","tokens":"many"}"#, #"{"ev":"step","kind":"run","at":"soon"}"#] { m7.push(line: line) }
-    let f7 = run(m7, 1)
-    let read = MindEvent(line: #"{"ev":"step","kind":"think","tokens":19996,"ms":229932,"at":12.4}"#)
-    let still = f7.allSatisfy { $0.presence == 0 && $0.kick == 0 && $0.snap == 0 && $0.bass == 0 && $0.kickHit == 0 }
-    check(7, "garbage", f7.allSatisfy(inRange) && still && read?.kind == "think" && read?.n == 19996 && read?.at == 12.4,
-          "in range=\(f7.allSatisfy(inRange)) the light unchanged=\(still) a good line reads=\(read != nil)")
-
     // A tool call whose result never comes must not hold the next turn in "waiting on a tool".
     let m8 = Mind()
     m8.push(MindEvent("turn", on: true))
@@ -298,7 +246,7 @@ func runMindSelfTest() -> Bool {
     let waiting = run(m8, 3).last!.level
     m8.push(MindEvent("turn", on: true))
     let generating = run(m8, 3).last!.level
-    check(8, "lost result", waiting < 0.1 && generating >= 0.19, "level waiting=\(fmt(waiting)) after the next prompt=\(fmt(generating))")
+    check(7, "lost result", waiting < 0.1 && generating >= 0.19, "level waiting=\(fmt(waiting)) after the next prompt=\(fmt(generating))")
 
     // A stall, and the end of the input.
     let m9 = Mind()
@@ -306,7 +254,7 @@ func runMindSelfTest() -> Bool {
     m9.push(MindEvent("step", kind: "say", n: 300, at: 5))
     m9.close()
     let f9 = run(m9, 30)
-    check(9, "end of input", f9[Int(4.9 * 60) - 1].presence > 0.5 && f9.last!.presence < 0.05,
+    check(8, "end of input", f9[Int(4.9 * 60) - 1].presence > 0.5 && f9.last!.presence < 0.05,
           "presence 4.9 s=\(fmt(f9[Int(4.9 * 60) - 1].presence)) 30 s=\(fmt(f9.last!.presence))")
 
     // The world answers: a result is the snare, feeds the body, and hands the turn back to the model.
@@ -320,7 +268,7 @@ func runMindSelfTest() -> Bool {
     m10.push(MindEvent("step", kind: "run"))
     m10.push(MindEvent("obs", ok: false, n: 10))
     let failed = m10.advance(dt: dt)
-    check(10, "answer", abs(answered.snap - 0.4) < 0.001 && answered.bass > 0.3 && later.order < 0.2 && abs(failed.snap - 1) < 0.001,
+    check(9, "answer", abs(answered.snap - 0.4) < 0.001 && answered.bass > 0.3 && later.order < 0.2 && abs(failed.snap - 1) < 0.001,
           "snap ok=\(fmt(answered.snap)) failed=\(fmt(failed.snap)) bass=\(fmt(answered.bass)) order 20 s after the result=\(fmt(later.order))")
 
     // Colour: each kind of work has its place on the circle; a long thought pales it; words face outward.
@@ -334,7 +282,7 @@ func runMindSelfTest() -> Bool {
     }
     ran.push(MindEvent("step", kind: "think", n: 20_000))
     let thought = run(ran, 30).last!
-    check(11, "colour", circ(fSaid.hue, 0.32) < 0.02 && circ(fRan.hue, 0.72) < 0.02 && fSaid.clarity > 0.8 && thought.clarity < 0.3
+    check(10, "colour", circ(fSaid.hue, 0.32) < 0.02 && circ(fRan.hue, 0.72) < 0.02 && fSaid.clarity > 0.8 && thought.clarity < 0.3
           && fSaid.centroid > 0.8 && thought.centroid < 0.2,
           "hue say=\(fmt(fSaid.hue)) run=\(fmt(fRan.hue)) clarity say=\(fmt(fSaid.clarity)) after a 30 s thought=\(fmt(thought.clarity)) "
           + "centroid say=\(fmt(fSaid.centroid)) thought=\(fmt(thought.centroid))")
@@ -353,7 +301,7 @@ func runMindSelfTest() -> Bool {
     let afterThought = run(m12, 1).last!.order
     let stalls = [m12.advance(dt: 10), m12.advance(dt: 0), m.advance(dt: 10)]
     let hits12 = f12.filter { $0.kickHit > 0 }.count
-    check(12, "merge, thought, stall", hits12 == 2 && unsettled < 0.4 && afterThought < 0.4 && stalls.allSatisfy(inRange),
+    check(11, "merge, thought, stall", hits12 == 2 && unsettled < 0.4 && afterThought < 0.4 && stalls.allSatisfy(inRange),
           "kickHit frames=\(hits12) of 3 calls; order before the thought=\(fmt(unsettled)) after=\(fmt(afterThought)) stalls in range=\(stalls.allSatisfy(inRange))")
 
     print(ok ? "mind selftest: all passed" : "mind selftest: FAILED")

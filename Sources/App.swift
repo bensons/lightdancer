@@ -5,9 +5,32 @@ private final class Quitter: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 }
 
-/// Opens the performance window and runs the app. `didLaunch` runs once the app has finished launching.
-func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Bool, film: Bool,
-            didLaunch: @escaping () -> Void) -> Never {
+/// What the light answers. The raw value is the key that chooses it while the app runs.
+enum Mode: Int, CaseIterable {
+    case music = 1, mind, test
+    var name: String { "\(self)" }
+}
+
+/// Hands the renderer whichever source is current. The lock lets a key press change the source without
+/// depending on which thread draws.
+final class Stage {
+    private let lock = NSLock()
+    private var source: (Double) -> Features = { _ in Features() }
+
+    func perform(_ next: @escaping (Double) -> Features) {
+        lock.lock(); source = next; lock.unlock()
+    }
+
+    func features(_ dt: Double) -> Features {
+        lock.lock(); let current = source; lock.unlock()
+        return current(dt)
+    }
+}
+
+/// Opens the performance window and runs the app. `enter` starts a mode: it is called with `mode` once the
+/// app has finished launching, and again whenever a number key chooses one.
+func runApp(mode: Mode, enter: @escaping (Mode) -> Void, source: @escaping (Double) -> Features,
+            display: Int?, windowed: Bool, film: Bool) -> Never {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let quitter = Quitter()   // app.delegate is weak; main() never returns, so this stays alive
@@ -55,8 +78,20 @@ func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Boo
     let activity = ProcessInfo.processInfo.beginActivity(
         options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Lightdancer performance")
 
+    // No words are drawn on the performance, so a change of mode shows in the window's title and on stdout.
+    func perform(_ mode: Mode) {
+        enter(mode)
+        window.title = "Lightdancer: \(mode.name)"
+        print("mode \(mode.rawValue): \(mode.name)")
+    }
+
     let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-        switch event.charactersIgnoringModifiers?.lowercased() {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if let chosen = key.flatMap({ Int($0) }).flatMap(Mode.init(rawValue:)) {
+            perform(chosen)      // the current mode's own key starts it again from rest
+            return nil
+        }
+        switch key {
         case "\u{1b}", "q": NSApp.terminate(nil)
         case "f": window.toggleFullScreen(nil)
         case "d": renderer.debug.toggle()
@@ -77,7 +112,7 @@ func runApp(source: @escaping (Double) -> Features, display: Int?, windowed: Boo
     DispatchQueue.main.async {
         print("performing on: \(window.screen?.localizedName ?? "unknown screen")")
         if !windowed { window.toggleFullScreen(nil) }
-        didLaunch()
+        perform(mode)
     }
 
     // Strong references for the life of the app.

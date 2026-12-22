@@ -1,7 +1,8 @@
 # Lightdancer
 
-Lightdancer listens to whatever your Mac is playing and answers in light:
-a fullscreen performance of color and motion that follows the music.
+Lightdancer answers in light: a fullscreen performance of color and motion.
+What it answers is the mode: the music your Mac is playing, or a Claude Code
+session at work.
 
 ## Build
 
@@ -22,26 +23,47 @@ ask for the audio permission again.
        open build/Lightdancer.app
 
 Flags go after `--args`, for example
-`open build/Lightdancer.app --args --windowed`.
+`open build/Lightdancer.app --args --windowed --mode mind`.
+
+## Modes
+
+Choose one with `--mode NAME`, or with its number key while the app runs.
+
+| Key | Mode | The light answers |
+|-----|------|-------------------|
+| 1 | `music` | whatever this Mac is playing (the default) |
+| 2 | `mind` | a Claude Code session at work on this Mac |
+| 3 | `test` | built-in test music; silent, needs no permission |
+
+- Each mode starts from rest when you enter it, and nothing runs behind the one showing: audio is
+  captured only in `music`, and a session is read only in `mind`.
+- The audio permission is asked for the first time you enter `music`. The other modes never ask.
+- No words are drawn on the performance. The window's title names the mode.
+- A mode's own key starts it again. In `mind` that also picks the newest session.
 
 ## Flags
 
-- `--synthetic`   built-in test music; silent, needs no permission
-- `--mind`        a Claude Code session instead of music; `./mind-tap.sh` starts it (see Mind mode)
-- `--windowed`    1280x720 window instead of fullscreen
-- `--display N`   screen to perform on (0 = main); a bad number falls back to main
-- `--dance NAME`  which dance: `threads` (default) or `film`; a bad name falls back to threads
-- `--probe`       check that system audio can be captured, report, and quit
-- `--selftest`    run the self-checks: audio analysis, then mind mode
-- `--snapshot DIR`  render stills as PNGs (`--scripted` or `--mind`, `--dance NAME`, `--size WxH`, `--at s,s,...`);
-  with `--mind --stdin` the stills are of events piped in, as in `./mind-tap.sh --replay FILE -- --snapshot DIR --stdin`
+- `--mode NAME`     `music` (default), `mind` or `test`; a bad name falls back to music
+- `--session FILE`  mind: the session file to follow (default: the most recently active one)
+- `--replay FILE`   mind: perform a finished session; waits over 20 s are shortened
+- `--dance NAME`    the look: `threads` (default) or `film`; a bad name falls back to threads
+- `--windowed`      1280x720 window instead of fullscreen
+- `--display N`     screen to perform on (0 = main); a bad number falls back to main
+- `--probe`         check that system audio can be captured, report, and quit
+- `--selftest`      run the self-checks: audio analysis, mind, the session reader
+- `--check FILE`    compare what the session reader makes of a session file with counts from its records
+- `--snapshot DIR`  render stills as PNGs (`--scripted`, `--mode NAME`, `--replay FILE`, `--dance NAME`,
+  `--size WxH`, `--at s,s,...`)
+
+`--mind` and `--synthetic` still work, as older spellings of `--mode mind` and `--mode test`.
 
 ## Keys
 
-- Esc or Q: quit
+- 1, 2, 3: switch mode (music, mind, test)
+- Space: switch between the two dances
 - F: toggle fullscreen
 - D: show or hide the feature meters
-- Space: switch between the two dances
+- Esc or Q: quit
 
 ## Dances
 
@@ -52,40 +74,40 @@ Flags go after `--args`, for example
 
 ## Mind mode
 
-With `--mind` the light answers a Claude Code session at work instead of music. A tool call leaving
-is the kick and its result coming back is the snare. Time spent without committing to anything is
-turbulence, and it settles into arcs when something is done. Failed results roughen the body.
+    open build/Lightdancer.app --args --mode mind
 
-    ./mind-tap.sh                  follow the most recently active session on this Mac
-    ./mind-tap.sh --replay FILE    perform a finished session; waits over 20 s are shortened
-    ./mind-tap.sh --check          check the transcript filter against a built-in sample
+In `mind` the light answers a Claude Code session at work. A tool call leaving is the kick and its
+result coming back is the snare. Time spent without committing to anything is turbulence, and it
+settles into arcs when something is done. Failed results roughen the body.
 
-Claude Code's transcript format is internal and changes between versions. After an update, run
-`./mind-tap.sh --check FILE` on a recent session: a line the filter cannot read is skipped, and the
-check shows whether its counts still agree with the file.
+The app reads the session's transcript itself: the `.jsonl` file Claude Code keeps for each session in
+the folders under `~/.claude/projects`. It follows the most recently active one, and the light stays
+on the ember until the next prompt is sent in that session.
 
-Flags for the app go after `--`, for example `./mind-tap.sh -- --windowed --dance film`.
-Session files are the `.jsonl` files in the folders under `~/.claude/projects`.
+    open build/Lightdancer.app --args --session FILE    follow this session instead
+    open build/Lightdancer.app --args --replay FILE     perform a finished session
 
 - The colour is the kind of work: speaking to you is amber, writing rose, running commands violet,
   searching sky blue, reading mint. Mixed work, or a long thought, pales it.
 - It reads timing and structure only: when a step lands, what kind it is, how much came back and
-  whether it failed. No text, tool input, tool name or path leaves the script.
-  `./mind-tap.sh --check FILE` tests that on any session file.
-- It is not a view into the model's thoughts. The script reads no reasoning text, and the Claude Code
+  whether it failed. The file is read on this Mac, nothing is kept from it but kinds, counts, sizes
+  and timing, and the app has no network code.
+- It is not a view into the model's thoughts. The app reads no reasoning text, and the Claude Code
   version this was built against does not write any to the transcript.
 - The light runs a little behind the work: Claude Code writes a response's records when the response
   ends, so the kick lands as a tool call starts, not while it is being composed.
-- It needs no audio permission. On macOS 14 install `jq` first (`brew install jq`); macOS 15 and
-  later ship it.
-- If you start a new session, restart the script: it keeps following the file it began with.
+- It needs no audio permission and no other software.
+- If you start a new session, press 2: `mind` picks the newest session each time it is entered.
+- Claude Code's transcript format is internal and changes between versions. After an update, run
+  `build/Lightdancer.app/Contents/MacOS/Lightdancer --check FILE` on a recent session: a line the
+  reader cannot read is skipped, and the check shows whether its counts still agree with the file.
 
 ## Permission trouble
 
 Lightdancer needs permission to record system audio. Grant it under
 System Settings > Privacy & Security > Screen & System Audio Recording.
 If the screen stays dark while music plays, run `--probe`, check that
-permission, then relaunch. `--synthetic` works without any permission.
+permission, then relaunch. `--mode test` and `--mode mind` work without any permission.
 
 If `--probe` says the capture device delivered no audio at all, add
 `--tap-with-output` to both commands. It is a second way of wiring the capture.
