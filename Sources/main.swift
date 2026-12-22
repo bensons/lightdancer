@@ -118,6 +118,13 @@ if let dir = value("--snapshot") {
     exit(runSnapshot(dir: dir, width: size[0], height: size[1], times: times, film: film, source: source) ? 0 : 1)
 }
 
+// A flag that takes a value and is still here was given without one. Say so: falling through would open
+// the performance instead of doing what was asked.
+for name in ["--mode", "--session", "--replay", "--dance", "--check", "--snapshot"] where args.contains(name) {
+    fputs("lightdancer: \(name) needs a value\n", stderr)
+    exit(2)
+}
+
 let windowed = flag("--windowed")
 let display = value("--display").flatMap { Int($0) }
 

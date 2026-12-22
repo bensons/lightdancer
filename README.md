@@ -24,6 +24,8 @@ ask for the audio permission again.
 
 Flags go after `--args`, for example
 `open build/Lightdancer.app --args --windowed --mode mind`.
+If Lightdancer is already running, `open` only brings it forward and ignores the flags:
+quit it first, or use the keys.
 
 ## Modes
 
@@ -86,6 +88,8 @@ on the ember until the next prompt is sent in that session.
 
     open build/Lightdancer.app --args --session FILE    follow this session instead
     open build/Lightdancer.app --args --replay FILE     perform a finished session
+
+Give FILE as a full path: `open` starts the app in `/`, so a relative path is not found.
 
 - The colour is the kind of work: speaking to you is amber, writing rose, running commands violet,
   searching sky blue, reading mint. Mixed work, or a long thought, pales it.
