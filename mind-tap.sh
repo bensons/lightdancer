@@ -17,6 +17,7 @@ command -v jq >/dev/null 2>&1 ||
 HERE=$(cd "$(dirname "$0")" && pwd)
 APP="$HERE/build/Lightdancer.app/Contents/MacOS/Lightdancer"
 GAP=${MIND_GAP:-20}
+case $GAP in ''|*[!0-9.]*) die "MIND_GAP must be a number of seconds, not '$GAP'" ;; esac
 
 # The filter is the only place that knows the transcript format. That format is internal to Claude Code and
 # changes between versions; these rules were read off transcripts written in December 2026.
@@ -29,20 +30,34 @@ def kind:
   elif . == "Read" then "read"
   else "other" end;
 
-# Seconds since 1970 with the fraction, or null if the record carries no timestamp.
+# Only numbers go out as counts: if a field that should hold one ever holds text, it counts nothing.
+def num: if type == "number" then . else 0 end;
+
+# Seconds since 1970 with the fraction, or null if the record carries no usable timestamp.
 def secs:
-  ([(.timestamp // "") | capture("^(?<d>[0-9-]+T[0-9:]+)(\\.(?<f>[0-9]+))?Z$")] | .[0]) as $m
-  | if $m == null then null else (($m.d + "Z") | fromdate) + (("0." + ($m.f // "0")) | tonumber) end;
+  ([(.timestamp | if type == "string" then . else "" end)
+    | capture("^(?<d>[0-9-]+T[0-9:]+)(\\.(?<f>[0-9]+))?Z$")] | .[0]) as $m
+  | if $m == null then null
+    else try ((($m.d + "Z") | fromdate) + (("0." + ($m.f // "0")) | tonumber)) catch null end;
 
 def blocks: .message.content | if type == "array" then . else [] end;
+def kindof: (.type? // "") | if type == "string" then . else "" end;
 
-# Text is looked at in one place only, to recognise the marker Claude Code writes when a turn is interrupted.
+# Text is looked at in one place only, to recognise the marker Claude Code writes when a turn is interrupted:
+# as the record itself, as a text block, or as the result of the tool that was cut off.
 def interrupted:
-  (.message.content | if type == "string" then . elif type == "array" then (map(.text? // "") | join("")) else "" end)
-  | startswith("[Request interrupted");
+  [.message.content
+   | if type == "string" then .
+     elif type == "array" then (.[] | (.text?, (select(kindof == "tool_result") | .content)))
+     else empty end
+   | select(type == "string")]
+  | any(startswith("[Request interrupted"));
 
 # How much came back: characters of text. Images and other blocks count nothing.
-def size: if type == "string" then length elif type == "array" then (map(.text? // "" | length) | add // 0) else 0 end;
+def size:
+  if type == "string" then length
+  elif type == "array" then (map((.text? // "") | if type == "string" then length else 0 end) | add // 0)
+  else 0 end;
 
 # The state is the input of these two. A turn event is only sent when the turn really changes.
 def open: if .open then . else .open = true | .out += [{ev: "turn", on: true}] end;
@@ -51,54 +66,64 @@ def close: if .open then .open = false | .out += [{ev: "turn", on: false}] else 
 foreach (inputs | fromjson? | select(type == "object" and .isSidechain != true)) as $r
   ({open: false, think: null, rest: null, clock: 1, last: null, out: []};
 
-   .out = []
-   # The replay clock: it follows the timestamps, never runs backwards, and shortens long waits.
-   | ($r | secs) as $ts
-   | if $ts == null then .
-     else (if .last == null then . else .clock += ([([$ts - .last, 0] | max), $gap] | min) end)
-          | .last = ([(.last // $ts), $ts] | max)
-     end
+   .out = [] | . as $before
+   # The format changes between versions. A record this filter cannot read is skipped, not fatal:
+   # one odd line must not end the performance.
+   | try (
+       # The replay clock: it follows the timestamps, never runs backwards, and shortens long waits.
+       ($r | secs) as $ts
+       | if $ts == null then .
+         else (if .last == null then . else .clock += ([([$ts - .last, 0] | max), $gap] | min) end)
+              | .last = ([(.last // $ts), $ts] | max)
+         end
 
-   | if $r.type == "user" then
-       ($r | blocks | map(select(.type == "tool_result"))) as $results
-       | if ($results | length) > 0 then
-           .out += ($results | map({ev: "obs", ok: (.is_error != true), size: (.content | size)}))
-         elif ($r | interrupted) then close
-         elif $r.isMeta == true or $r.isCompactSummary == true then .   # not a person asking: nobody starts working
-         else open end
+       | if $r.type == "user" then
+           ($r | blocks | map(select(kindof == "tool_result"))) as $results
+           | .out += ($results | map({ev: "obs", ok: (.is_error != true), size: (.content | size)}))
+           | if ($r | interrupted) then close
+             # A result never opens a turn, and neither does a record that is not a person asking.
+             elif ($results | length) > 0 or $r.isMeta == true or $r.isCompactSummary == true then .
+             # A person asking. Closing first ends whatever the last turn left hanging, such as a tool
+             # call whose result never came.
+             else close | open end
 
-     elif $r.type == "api-request" then
-       # A request to the model has just left. This lands within a tenth of a second, so the light knows
-       # the work has begun long before anything comes back.
-       if (($r.querySource // "repl_main_thread") | tostring | startswith("repl_main_thread")) then open else . end
+         elif $r.type == "api-request" then
+           # A request to the model has just left. This lands within a tenth of a second, so the light knows
+           # the work has begun long before anything comes back.
+           if (($r.querySource // "repl_main_thread") | tostring | startswith("repl_main_thread")) then open else . end
 
-     elif $r.type == "system" and $r.subtype == "turn_duration" then close
+         elif $r.type == "system" and $r.subtype == "turn_duration" then close
 
-     elif $r.type == "assistant" then
-       ($r.message.id // "") as $id
-       | ($r.message.usage.output_tokens // 0) as $all
-       | ($r.message.usage.output_tokens_details.thinking_tokens // 0) as $thought
-       | ($r.message.stop_reason // "tool_use") as $stop
-       # One response is several records, one per block, each repeating the totals: count them once.
-       | reduce ($r | blocks[]) as $b (.;
-           if $b.type == "thinking" then
-             open
-             | .out += [{ev: "step", kind: "think", tokens: (if .think == $id then 0 else $thought end),
-                         ms: ($r.thinkingDurationMs // 0)}]
-             | .think = $id
-           elif $b.type == "text" or $b.type == "tool_use" then
-             open
-             | .out += [{ev: "step", kind: (if $b.type == "text" then "say" else ($b.name | kind) end)}
-                        + (if .rest == $id then {} else {tokens: ([$all - $thought, 0] | max)} end)]
-             | .rest = $id
-           else . end)       # server-side tools (the advisor) resolve inside the response: no step, no result
-       # The response is over and no tool is running. A thinking record says so too, before its text has landed.
-       | if $stop != "tool_use" and $stop != "pause_turn" and (($r | blocks | map(.type) | index("thinking")) == null)
-         then close else . end
+         elif $r.type == "assistant" then
+           ($r.message.id // "") as $id
+           | ($r.message.usage | if type == "object" then . else {} end) as $usage
+           | ($usage.output_tokens | num) as $all
+           | ($usage.output_tokens_details | if type == "object" then .thinking_tokens else null end | num) as $thought
+           | ($r.message.stop_reason | if type == "string" then . else "tool_use" end) as $stop
+           | [$r | blocks[] | kindof] as $kinds
+           # One response is several records, one per block, each repeating the totals: count them once.
+           | reduce ($r | blocks[]) as $b (.;
+               ($b | kindof) as $k
+               | if $k == "thinking" then
+                   open
+                   | .out += [{ev: "step", kind: "think", tokens: (if .think == $id then 0 else $thought end),
+                               ms: ($r.thinkingDurationMs | num)}]
+                   | .think = $id
+                 elif $k == "text" or $k == "tool_use" then
+                   open
+                   | .out += [{ev: "step", kind: (if $k == "text" then "say" else ($b.name | kind) end)}
+                              + (if .rest == $id then {} else {tokens: ([$all - $thought, 0] | max)} end)]
+                   | .rest = $id
+                 else . end)   # server-side tools (the advisor) resolve inside the response: no step, no result
+           # The response is over and no tool is running. A record holding only thinking says so too, but it
+           # is written before the words of the same response, so it does not close the turn.
+           | if $stop != "tool_use" and $stop != "pause_turn" and (($kinds | length > 0 and all(. == "thinking")) | not)
+             then close else . end
 
-     else . end
+         else . end
 
-   | if $replay then .clock as $c | .out |= map(. + {at: (($c * 1000 | round) / 1000)}) else . end;
+       | if $replay then .clock as $c | .out |= map(. + {at: (($c * 1000 | round) / 1000)}) else . end
+     ) catch $before;
 
    .out[])
 '
@@ -118,7 +143,10 @@ follow() {
         { "$@" || true; kill "$(cat "$pidfile")" 2>/dev/null || true; rm -f "$pidfile"; }
 }
 
-# Hand-written records in the transcript's shape, one per case the filter must get right. Not from a real session.
+# Hand-written lines in the transcript's shape, one per case the filter must get right. Not from a real session.
+# The first 28 are a plain session. The rest are the awkward cases: a meta record and a late result while nobody
+# is working, records of the wrong shape, a pause, a turn that ends without words, a result that never comes,
+# one record holding two blocks, and both forms of the interruption marker.
 sample() { cat <<'SAMPLE'
 {"type":"user","timestamp":"2026-01-01T00:00:00.000Z","message":{"role":"user","content":"hello"}}
 {"type":"api-request","timestamp":"2026-01-01T00:00:00.400Z","querySource":"repl_main_thread:x"}
@@ -148,6 +176,24 @@ this line is not JSON
 {"type":"user","timestamp":"2026-01-01T00:05:02.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}
 {"type":"api-request","timestamp":"2026-01-01T00:05:02.500Z","querySource":"repl_main_thread"}
 {"type":"assistant","timestamp":"2026-01-01T00:05:03.000Z","message":{"id":"m5","stop_reason":"end_turn","content":[{"type":"text","text":"x"}],"usage":{"output_tokens":40}}}
+{"type":"user","isMeta":true,"timestamp":"2026-01-01T00:05:04.000Z","message":{"role":"user","content":[{"type":"text","text":"x"}]}}
+{"type":"user","timestamp":"2026-01-01T00:05:05.000Z","message":{"role":"user","content":[{"type":"tool_result","content":"late"}]}}
+{"type":"user","timestamp":"2026-01-01T00:05:05.100Z","message":"hi"}
+{"type":"assistant","timestamp":1767225905,"message":{"id":"m6","stop_reason":"tool_use","content":["bare",7,{"type":"tool_use","name":"Read"}],"usage":"none"}}
+{"type":"user","timestamp":"2026-01-01T00:05:06.000Z","message":{"role":"user","content":["bare",{"type":"tool_result","content":[{"type":"text","text":["a","b"]},{"type":"text","text":"abc"}]}]}}
+{"type":"assistant","timestamp":"2026-99-99T99:99:99Z","thinkingDurationMs":"SECRET TEXT","message":{"id":"m7","stop_reason":"pause_turn","content":[{"type":"thinking"}],"usage":{"output_tokens":"x","output_tokens_details":{"thinking_tokens":"LEAKED WORDS"}}}}
+{"type":"assistant","timestamp":"2026-01-01T00:05:07.000Z","message":{"id":"m7","stop_reason":"pause_turn","content":[{"type":"text","text":"x"}],"usage":{"output_tokens":30}}}
+{"type":"assistant","timestamp":"2026-01-01T00:05:08.000Z","thinkingDurationMs":500,"message":{"id":"m8","stop_reason":"end_turn","content":[{"type":"thinking"}],"usage":{"output_tokens":50,"output_tokens_details":{"thinking_tokens":50}}}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-01-01T00:05:08.200Z"}
+{"type":"user","timestamp":"2026-01-01T00:05:10.000Z","message":{"role":"user","content":"three"}}
+{"type":"assistant","timestamp":"2026-01-01T00:05:11.000Z","message":{"id":"m9","stop_reason":"tool_use","content":[{"type":"tool_use","name":"Bash"}],"usage":{"output_tokens":20}}}
+{"type":"user","timestamp":"2026-01-01T00:05:12.000Z","message":{"role":"user","content":"four"}}
+{"type":"assistant","timestamp":"2026-01-01T00:05:13.000Z","thinkingDurationMs":100,"message":{"id":"m10","stop_reason":"end_turn","content":[{"type":"thinking"},{"type":"text","text":"x"}],"usage":{"output_tokens":70,"output_tokens_details":{"thinking_tokens":10}}}}
+{"type":"user","timestamp":"2026-01-01T00:05:14.000Z","message":{"role":"user","content":"five"}}
+{"type":"user","timestamp":"2026-01-01T00:05:15.000Z","message":{"role":"user","content":"[Request interrupted by user]"}}
+{"type":"user","timestamp":"2026-01-01T00:05:16.000Z","message":{"role":"user","content":"six"}}
+{"type":"assistant","timestamp":"2026-01-01T00:05:17.000Z","message":{"id":"m11","stop_reason":"tool_use","content":[{"type":"tool_use","name":"Edit"}],"usage":{"output_tokens":15}}}
+{"type":"user","timestamp":"2026-01-01T00:05:18.000Z","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"content":"[Request interrupted by user for tool use]"}]}}
 SAMPLE
 }
 
@@ -173,20 +219,42 @@ expected() { cat <<'EXPECTED'
 {"ev":"turn","on":true}
 {"ev":"step","kind":"say","tokens":40}
 {"ev":"turn","on":false}
+{"ev":"obs","ok":true,"size":4}
+{"ev":"turn","on":true}
+{"ev":"step","kind":"read","tokens":0}
+{"ev":"obs","ok":true,"size":3}
+{"ev":"step","kind":"think","tokens":0,"ms":0}
+{"ev":"step","kind":"say","tokens":30}
+{"ev":"step","kind":"think","tokens":50,"ms":500}
+{"ev":"turn","on":false}
+{"ev":"turn","on":true}
+{"ev":"step","kind":"run","tokens":20}
+{"ev":"turn","on":false}
+{"ev":"turn","on":true}
+{"ev":"step","kind":"think","tokens":10,"ms":100}
+{"ev":"step","kind":"say","tokens":60}
+{"ev":"turn","on":false}
+{"ev":"turn","on":true}
+{"ev":"turn","on":false}
+{"ev":"turn","on":true}
+{"ev":"step","kind":"write","tokens":15}
+{"ev":"obs","ok":false,"size":42}
+{"ev":"turn","on":false}
 EXPECTED
 }
-EXPECTED_AT="1 6 6 6.5 7 7 7.2 7.5 9 9.3 29.3 29.8 29.8 70.8 71.8 71.8 72.8 73.3 73.8 73.8"
+EXPECTED_AT="1 6 6 6.5 7 7 7.2 7.5 9 9.3 29.3 29.8 29.8 70.8 71.8 71.8 72.8 73.3 73.8 73.8 75.8 75.8 75.8 76.8 76.8 77.8 78.8 79 80.8 81.8 82.8 82.8 83.8 83.8 83.8 84.8 85.8 86.8 87.8 88.8 88.8"
 
 # Compares the events the filter makes from file $1 with counts taken straight from its records.
 check() {
-    ev=$(events false < "$1")
+    bad=0
+    ev=$(events false < "$1") || { echo "  filter     jq stopped before the end of the file  MISMATCH"; bad=1; }
     raw=$(jq -rRn 'reduce (inputs | fromjson? | select(type == "object" and .isSidechain != true)
                           | .type as $t | select($t == "assistant" or $t == "user")
-                          | (.message.content | if type == "array" then .[] else empty end) | [$t, .type]) as $p
+                          | (.message.content? | if type == "array" then .[] else empty end) | [$t, (.type? // "")]) as $p
                      ({c: 0, r: 0, t: 0};
                       if $p == ["assistant", "tool_use"] then .c += 1 elif $p == ["user", "tool_result"] then .r += 1
                       elif $p == ["assistant", "thinking"] then .t += 1 else . end)
-                   | "\(.c) \(.r) \(.t)"' < "$1")
+                   | "\(.c) \(.r) \(.t)"' < "$1") || { echo "  records    could not be counted  MISMATCH"; return 1; }
     got=$(printf '%s\n' "$ev" | jq -rn '[inputs] as $e
         | def n(f): $e | map(select(f)) | length;
           ["turn", "step", "obs"] as $evs | ["think", "say", "write", "run", "search", "read", "other"] as $kinds
@@ -195,10 +263,10 @@ check() {
               or ([to_entries[] | select((.value | type) == "string") | .key] - ["ev", "kind"] != [])
               or ([.[] | type] - ["string", "number", "boolean"] != [])
               or (.ev as $x | $evs | index($x) == null)
-              or ((.kind // "say") as $x | $kinds | index($x) == null)))"')
+              or ((.kind // "say") as $x | $kinds | index($x) == null)))"') ||
+        { echo "  events     could not be read back  MISMATCH"; return 1; }
     # shellcheck disable=SC2086
     set -- $raw $got
-    bad=0
     row() { if [ "$4" = ok ]; then printf '  %-10s %s  ok\n' "$1" "$2"; else printf '  %-10s %s  MISMATCH\n' "$1" "$2"; bad=1; fi; }
     same() { if [ "$1" = "$2" ]; then echo ok; else echo no; fi; }
     row "tool calls" "$4 steps, $1 tool_use blocks" - "$(same "$4" "$1")"
@@ -228,7 +296,7 @@ if [ "$MODE" = check ]; then
         trap 'rm -f "$FILE" "$FILE.want" "$FILE.got" "$FILE.live" "$FILE.first"' EXIT
         sample > "$FILE"
         expected > "$FILE.want"
-        events false < "$FILE" > "$FILE.got"
+        events false < "$FILE" > "$FILE.got" || true      # check() below reports a filter that stops early
         echo "built-in sample:"
         if cmp -s "$FILE.want" "$FILE.got"; then echo "  events     as expected  ok"
         else echo "  events     MISMATCH (< expected, > got)"; diff "$FILE.want" "$FILE.got" || true; ok=1; fi
@@ -268,7 +336,8 @@ if [ "$MODE" = replay ]; then
 fi
 
 # The most recently modified session file directly inside any project folder.
-[ -n "$FILE" ] || FILE=$(find "$HOME/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' \
+# Subagents' own files (agent-*.jsonl, kept beside the sessions by some versions) are not sessions.
+[ -n "$FILE" ] || FILE=$(find "$HOME/.claude/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' ! -name 'agent-*' \
                               -exec stat -f '%m %N' {} + 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)
 [ -n "$FILE" ] && [ -f "$FILE" ] || die "no session file found under $HOME/.claude/projects; pass one as the first argument"
 echo "mind-tap: following $FILE. It does not switch if another session starts. Q quits." >&2

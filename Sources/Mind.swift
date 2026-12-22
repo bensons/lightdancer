@@ -24,8 +24,12 @@ struct MindEvent {
         guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
               let ev = o["ev"] as? String else { return nil }
         // A count: finite, not negative, capped so that one absurd line cannot swamp the sums.
-        func num(_ key: String) -> Double? {
-            guard let v = (o[key] as? NSNumber)?.doubleValue, v.isFinite, v >= 0 else { return nil }
+        // A field that is missing takes its default. One that is present but unreadable drops the whole line:
+        // half of an event is not an event.
+        var unreadable = false
+        func num(_ key: String) -> Double {
+            guard let any = o[key] else { return 0 }
+            guard !(any is String), let v = (any as? NSNumber)?.doubleValue, v.isFinite, v >= 0 else { unreadable = true; return 0 }
             return min(v, 1e9)
         }
         self.ev = ev
@@ -36,17 +40,18 @@ struct MindEvent {
         case "step", "tok":
             guard let kind = o["kind"] as? String, MindEvent.kinds.contains(kind) else { return nil }
             self.kind = kind
-            n = num(ev == "tok" ? "n" : "tokens") ?? 0
+            n = num(ev == "tok" ? "n" : "tokens")
         case "obs":
-            ok = (o["ok"] as? Bool) ?? true
-            n = num("size") ?? 0
+            if let any = o["ok"] {
+                guard let ok = any as? Bool else { return nil }
+                self.ok = ok
+            }
+            n = num("size")
         default:
             return nil
         }
-        if o["at"] != nil {
-            guard let at = num("at") else { return nil }
-            self.at = at
-        }
+        if o["at"] != nil { at = num("at") }
+        if unreadable { return nil }
     }
 }
 
@@ -278,12 +283,13 @@ func runMindSelfTest() -> Bool {
     // Lines that are not events.
     let m7 = Mind()
     for line in ["", "nonsense", "{", "[1]", "{}", #"{"ev":"nope"}"#, #"{"ev":"step"}"#, #"{"ev":"turn"}"#,
-                 #"{"ev":"obs","size":"big","ok":3,"at":-1}"#, #"{"ev":"step","kind":"run","at":"soon"}"#] { m7.push(line: line) }
+                 #"{"ev":"obs","size":"big","ok":3}"#, #"{"ev":"obs","ok":"yes"}"#, #"{"ev":"obs","size":-4}"#,
+                 #"{"ev":"step","kind":"run","tokens":"many"}"#, #"{"ev":"step","kind":"run","at":"soon"}"#] { m7.push(line: line) }
     let f7 = run(m7, 1)
     let read = MindEvent(line: #"{"ev":"step","kind":"think","tokens":19996,"ms":229932,"at":12.4}"#)
-    check(7, "garbage", f7.allSatisfy(inRange) && f7.allSatisfy { $0.presence == 0 && $0.kick == 0 }
-          && read?.kind == "think" && read?.n == 19996 && read?.at == 12.4,
-          "in range=\(f7.allSatisfy(inRange)) presence=\(fmt(f7.last!.presence)) kick=\(fmt(f7.last!.kick)) a good line reads=\(read != nil)")
+    let still = f7.allSatisfy { $0.presence == 0 && $0.kick == 0 && $0.snap == 0 && $0.bass == 0 && $0.kickHit == 0 }
+    check(7, "garbage", f7.allSatisfy(inRange) && still && read?.kind == "think" && read?.n == 19996 && read?.at == 12.4,
+          "in range=\(f7.allSatisfy(inRange)) the light unchanged=\(still) a good line reads=\(read != nil)")
 
     // A tool call whose result never comes must not hold the next turn in "waiting on a tool".
     let m8 = Mind()
@@ -300,9 +306,55 @@ func runMindSelfTest() -> Bool {
     m9.push(MindEvent("step", kind: "say", n: 300, at: 5))
     m9.close()
     let f9 = run(m9, 30)
-    let stalled = m.advance(dt: 10)
-    check(9, "stall and end", inRange(stalled) && f9[Int(4.9 * 60) - 1].presence > 0.5 && f9.last!.presence < 0.05,
-          "stall in range=\(inRange(stalled)) presence 4.9 s=\(fmt(f9[Int(4.9 * 60) - 1].presence)) 30 s=\(fmt(f9.last!.presence))")
+    check(9, "end of input", f9[Int(4.9 * 60) - 1].presence > 0.5 && f9.last!.presence < 0.05,
+          "presence 4.9 s=\(fmt(f9[Int(4.9 * 60) - 1].presence)) 30 s=\(fmt(f9.last!.presence))")
+
+    // The world answers: a result is the snare, feeds the body, and hands the turn back to the model.
+    let m10 = Mind()
+    m10.push(MindEvent("turn", on: true))
+    m10.push(MindEvent("step", kind: "run"))
+    _ = run(m10, 0.5)
+    m10.push(MindEvent("obs", n: 2000))
+    let answered = m10.advance(dt: dt)
+    let later = run(m10, 20).last!                       // generating again, and nothing committed for 20 s
+    m10.push(MindEvent("step", kind: "run"))
+    m10.push(MindEvent("obs", ok: false, n: 10))
+    let failed = m10.advance(dt: dt)
+    check(10, "answer", abs(answered.snap - 0.4) < 0.001 && answered.bass > 0.3 && later.order < 0.2 && abs(failed.snap - 1) < 0.001,
+          "snap ok=\(fmt(answered.snap)) failed=\(fmt(failed.snap)) bass=\(fmt(answered.bass)) order 20 s after the result=\(fmt(later.order))")
+
+    // Colour: each kind of work has its place on the circle; a long thought pales it; words face outward.
+    let said = Mind(), ran = Mind()
+    said.push(MindEvent("turn", on: true)); ran.push(MindEvent("turn", on: true))
+    var fSaid = Features(), fRan = Features()
+    for _ in 0..<4 {
+        said.push(MindEvent("step", kind: "say", n: 300))
+        ran.push(MindEvent("step", kind: "run", n: 60)); ran.push(MindEvent("obs", n: 100))
+        fSaid = run(said, 1).last!; fRan = run(ran, 1).last!
+    }
+    ran.push(MindEvent("step", kind: "think", n: 20_000))
+    let thought = run(ran, 30).last!
+    check(11, "colour", circ(fSaid.hue, 0.32) < 0.02 && circ(fRan.hue, 0.72) < 0.02 && fSaid.clarity > 0.8 && thought.clarity < 0.3
+          && fSaid.centroid > 0.8 && thought.centroid < 0.2,
+          "hue say=\(fmt(fSaid.hue)) run=\(fmt(fRan.hue)) clarity say=\(fmt(fSaid.clarity)) after a 30 s thought=\(fmt(thought.clarity)) "
+          + "centroid say=\(fmt(fSaid.centroid)) thought=\(fmt(thought.centroid))")
+
+    // Calls 0.05 s apart are one hit, 0.2 s apart are two. A thought ending commits to nothing.
+    // A stall in the middle of work leaves every field in range.
+    let m12 = Mind()
+    m12.push(MindEvent("turn", on: true))
+    var f12: [Features] = []
+    for gap in [0.05, 0.2, 10.0] {
+        m12.push(MindEvent("step", kind: "read", n: 60)); m12.push(MindEvent("obs", n: 100))
+        f12 += run(m12, gap)
+    }
+    let unsettled = f12.last!.order                      // 10 s of generating since the last result
+    m12.push(MindEvent("step", kind: "think", n: 5000))
+    let afterThought = run(m12, 1).last!.order
+    let stalls = [m12.advance(dt: 10), m12.advance(dt: 0), m.advance(dt: 10)]
+    let hits12 = f12.filter { $0.kickHit > 0 }.count
+    check(12, "merge, thought, stall", hits12 == 2 && unsettled < 0.4 && afterThought < 0.4 && stalls.allSatisfy(inRange),
+          "kickHit frames=\(hits12) of 3 calls; order before the thought=\(fmt(unsettled)) after=\(fmt(afterThought)) stalls in range=\(stalls.allSatisfy(inRange))")
 
     print(ok ? "mind selftest: all passed" : "mind selftest: FAILED")
     return ok

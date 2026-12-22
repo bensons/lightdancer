@@ -223,13 +223,18 @@ the shaders, `Features` and the analyzer are unchanged; the threads dance render
 
 ### The filter, as it turned out
 
-- A turn opens on a prompt typed by a person, on an `api-request` record from the main loop, or on any
-  assistant record that arrives while the turn is closed. Compaction summaries and meta records look
+- A turn opens on a prompt from a person, on an `api-request` record from the main loop, or on any
+  assistant record that arrives while the turn is closed. A prompt closes the turn first if it is still
+  open, so whatever the last turn left hanging (a tool call whose result never came) does not hold the
+  new one in "waiting on a tool". Compaction summaries and meta records look
   like prompts and are skipped: in this project's transcript a compaction summary landed 55 minutes
   after the work ended, and would have held the light up for almost three days.
 - A turn closes on an assistant record whose response is final (its `stop_reason` is neither `tool_use`
-  nor `pause_turn`), unless that record is the thinking block, which is written before the text of the
+  nor `pause_turn`), unless that record holds only thinking, which is written before the text of the
   same response; on a `system` record of subtype `turn_duration`; and on the interruption marker.
+- A record the filter cannot read is skipped. Before the review, one record with a number where text
+  belonged ended the stream for good. Counts are only ever numbers: a field that should hold one and
+  holds text counts nothing.
 - A result never opens a turn. If a result is written after an interruption marker, opening on it
   would leave the light up.
 - One response is several records, one per block, each repeating the response's totals. Its thinking
@@ -257,15 +262,22 @@ arrival at a follower:
 Every record of one response is written when the response ends. So the light knows within a tenth of
 a second that work has begun, sees nothing while the response is produced, and receives the thought,
 the words and the calls together at its end. That is the design's picture: turbulence grows while
-nothing has landed, and the landing is a ring and a return of order. A replay reproduces the same
-order, because the file is in arrival order and the replay clock never runs backwards.
+nothing has landed, and the landing is a ring and a return of order.
+
+A replay keeps the live order but not always the live timing. The file is in arrival order and the
+replay clock never runs backwards, so when a later-stamped record (in this version, `call-started`) sits
+before a response's records, they land together as they did live. Where there is no such record, each
+block lands at its own timestamp, earlier than it did live. Constants tuned on a replay can therefore
+read a little calmer than the live light.
 
 ### An interrupted turn
 
 Not found: no transcript on this machine that I was given contains one. The filter closes the turn on
-a user record that begins `[Request interrupted`, the marker Claude Code is known to write; this is
-untested against a real interruption. If no such record is written, the light stays up until the next
-prompt closes and reopens it. Restarting the tap clears it.
+the marker Claude Code is known to write, `[Request interrupted`, whether it is the record itself, a
+text block, or the result of the tool that was cut off. This is tested on hand-written records only,
+not against a real interruption. If no marker is written, the light stays up, showing a wait on a tool
+or a slow boil, until the next prompt closes that turn and opens a new one. Restarting the tap also
+clears it.
 
 ### Constants
 
@@ -281,27 +293,46 @@ The palette has six evenly spaced stops, so `0.32 + k / 5` lands on: say amber, 
 | `clarity` | `abs(T)` | `1.6 abs(T)` | The analyzer scales its own tonal vector by 1.6; without it every section was pale |
 | What resets `u` | Any step | `say` and tool calls | A thought ending commits to nothing |
 | Auto-gain floors | not given | 3 (flow), 4 (intake), in log units | So a 20-token step is not amplified to full |
+| When the hue holds | `abs(T) < 0.05` | `clarity < 0.05`, which is `abs(T) < 0.031` | The comparison is made after the 1.6 gain |
+| Order within a frame | not given | Fade, then events, then the slow senses | So an event shows at full strength in the frame it lands |
 
 The blend `0.7 order + 0.3 clarity` on the test thought, as measured: 0.278 at 11.9 s, 0.982 at 20 s,
 0.250 at 31.9 s.
 
 ### Checked
 
-- `--selftest`: nine mind checks after the eight audio checks, all passing. They include the design's
-  five assertions, a burst of 600 events in one frame, lines that are not events, a tool call whose
-  result never comes, a 10 s stall and the end of input.
+- `--selftest`: twelve mind checks after the eight audio checks, all passing. They include the design's
+  five assertions, a burst of 600 events in one frame, lines that are not events or only half readable,
+  a tool call whose result never comes, stalls in the middle of work, and the end of input. Thirteen
+  deliberate breakages of `Mind` each fail at least one check.
 - Beat rule (limit 0.02), 21 stills across one second at 1280x720: 0.0046 on the groove, 0.0125 on
   the failed results, where `snap` reaches 1.0.
-- `./mind-tap.sh --check`: the filter's output for 28 hand-written lines matches a hand-written list
-  of 20 events and a hand-computed replay clock; a record appended to a followed file comes out as an
-  event within a second and following ends when the reader exits. Two deliberate breakages fail it:
-  a filter that sends a tool name, and `jq` without `--unbuffered` (the event arrives after 6 s).
+- `./mind-tap.sh --check`: the filter's output for 46 hand-written lines matches a hand-written list
+  of 41 events and a hand-computed replay clock; a record appended to a followed file comes out as an
+  event within a second and following ends when the reader exits. Fourteen deliberate breakages each
+  fail it: twelve of the filter's rules, a filter that sends a tool name, and `jq` without
+  `--unbuffered` (the event arrives after 6 s).
 - `./mind-tap.sh --check FILE` on a finished session and on a running one: counts agree, and no event
   holds anything but kinds, counts, sizes, durations and booleans.
 - `./mind-tap.sh --replay FILE -- --snapshot DIR --stdin`: a real finished session through the whole
   pipe to stills. The light rises with each turn, returns to the ember between them, and is violet for
   a session that mostly ran commands.
 - Built and tested with jq 1.7.1 on macOS 27.2 against transcripts written by Claude Code 2.1.353.
+
+### Review
+
+A fresh reviewer read the whole branch and found no critical issue and five important ones, all fixed:
+a record of unexpected shape ended the filter; a lost result was never cleared through the real filter;
+the sample did not pin the meta-record rule and four others; eight breakages of `Mind` passed its
+self-test; and a half-readable `obs` line counted as a result.
+
+Known and left alone:
+- After a burst of hundreds of events in one frame, `bass`, `level` and the hue take 20 to 45 s to
+  recover. The analyzer bounds what a stall can add; `Mind` does not yet.
+- Ctrl-C in follow mode leaves a small pid file in the temporary folder.
+- Follow mode does not pass on the app's exit status; a replay does.
+- A file argument that does not exist is reported as "no session file found".
+- `stat -f` assumes the system `stat`; a GNU `stat` earlier in `PATH` breaks the default-file search.
 
 ### Not checked: needs a person
 
