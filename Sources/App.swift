@@ -7,7 +7,7 @@ private final class Quitter: NSObject, NSApplicationDelegate {
 
 /// What the light answers. The raw value is the key that chooses it while the app runs.
 enum Mode: Int, CaseIterable {
-    case music = 1, mind, test
+    case music = 1, mind, top
     var name: String { "\(self)" }
 }
 
