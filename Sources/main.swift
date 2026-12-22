@@ -4,8 +4,8 @@ import Foundation
 //
 //   --mode NAME       music (default): whatever this Mac is playing
 //                     mind: a Claude Code session at work, read from its transcript on this Mac
-//                     test: built-in test music (silent, needs no permission)
-//                     The number keys switch while it runs: 1 music, 2 mind, 3 test.
+//                     top: this Mac at work, from the figures the Unix command `top` shows
+//                     The number keys switch while it runs: 1 music, 2 mind, 3 top.
 //   --session FILE    mind: the session file to follow (default: the most recently active one; 2 picks again)
 //   --replay FILE     mind: perform a finished session instead; waits over 20 s are shortened
 //   --dance NAME      the look: threads (default) or film; Space switches while it runs
@@ -13,11 +13,12 @@ import Foundation
 //   --display N       which screen to perform on (0 = main)
 //   --probe           check that system audio can be captured, report, and quit
 //   --tap-with-output fallback capture layout, if --probe reports no callbacks (read in SystemAudioTap)
-//   --selftest        run the self-checks (audio analysis, mind, the session reader), exit 0 or 1
+//   --selftest        run the self-checks (audio analysis, mind, top, the session reader), exit 0 or 1
 //   --check FILE      compare what the session reader makes of a session file with counts from its records
 //   --snapshot DIR    render stills offline as PNGs   [--scripted] [--mode NAME] [--replay FILE] [--dance NAME]
-//                     [--size WxH] [--at s,s,...]; mind without --replay renders the scripted test thought
-//   --mind, --synthetic   older spellings of --mode mind and --mode test
+//                     [--size WxH] [--at s,s,...]; the default is the built-in test music, mind without
+//                     --replay renders the scripted test thought, and top the scripted test load
+//   --mind            older spelling of --mode mind
 //
 // Unknown arguments are ignored: macOS adds its own when it launches an app.
 
@@ -38,7 +39,7 @@ func value(_ name: String) -> String? {
     return v
 }
 
-/// Test music -> analyzer -> features, paced by the frames that ask for it. Starts from the top each time.
+/// Test music -> analyzer -> features, paced by the frames that ask for it. Starts from the beginning each time.
 func synthSource() -> (Double) -> Features {
     let synth = Synth(), analyzer = Analyzer()
     var owed = 0.0
@@ -74,13 +75,18 @@ func thoughtSource(replaying path: String?) -> ((Double) -> Features)? {
     return { dt in mind.advance(dt: dt) }
 }
 
+/// Top with the scripted test load in Top.swift already scheduled on its own clock.
+func loadSource() -> (Double) -> Features {
+    let top = Top.scripted()
+    return { dt in top.advance(dt: dt) }
+}
+
 var mode = Mode.music
 if let name = value("--mode") {
     if let named = Mode.allCases.first(where: { $0.name == name }) { mode = named }
     else { fputs("lightdancer: no mode called \(name); performing music\n", stderr) }
 }
 if flag("--mind") { mode = .mind }
-if flag("--synthetic") { mode = .test }
 let session = value("--session"), replay = value("--replay")
 if session != nil || replay != nil { mode = .mind }      // they only mean something there
 
@@ -89,11 +95,11 @@ if dance != "threads" && dance != "film" { fputs("lightdancer: no dance called \
 let film = dance == "film"
 
 if flag("--selftest") {
-    let audio = runSelfTest(), mind = runMindSelfTest(), reader = runTranscriptSelfTest()   // run all, whatever the first says
+    let audio = runSelfTest(), mind = runMindSelfTest(), top = runTopSelfTest(), reader = runTranscriptSelfTest()   // run all, whatever the first says
     let keys = Mode.allCases.map { "\($0.rawValue) \($0.name)" }
-    let modes = keys == ["1 music", "2 mind", "3 test"]                                     // what the README promises
+    let modes = keys == ["1 music", "2 mind", "3 top"]                                      // what the README promises
     print("\(modes ? "PASS" : "FAIL") modes: keys and names are \(keys.joined(separator: ", "))")
-    exit(audio && mind && reader && modes ? 0 : 1)
+    exit(audio && mind && top && reader && modes ? 0 : 1)
 }
 if flag("--probe") { runProbe() }
 if let path = value("--check") { exit(runSessionCheck(path: path) ? 0 : 1) }
@@ -114,6 +120,8 @@ if let dir = value("--snapshot") {
             exit(2)
         }
         source = thought
+    } else if mode == .top {
+        source = loadSource()
     }
     exit(runSnapshot(dir: dir, width: size[0], height: size[1], times: times, film: film, source: source) ? 0 : 1)
 }
@@ -132,12 +140,14 @@ let display = value("--display").flatMap { Int($0) }
 let stage = Stage()
 var tap: SystemAudioTap?
 var follower: SessionFollower?
+var watch: MachineWatch?
 
 /// Leaves whatever was running and starts `mode` from rest. A mode that is not showing does nothing:
-/// no audio is captured and no file is followed behind the scenes.
+/// no audio is captured, no file is followed and the machine is not read behind the scenes.
 func enter(_ mode: Mode) {
     tap?.stop(); tap = nil
     follower?.stop(); follower = nil
+    watch?.stop(); watch = nil
     switch mode {
     case .music:
         let analyzer = Analyzer()
@@ -169,8 +179,10 @@ func enter(_ mode: Mode) {
         }
         follower = SessionFollower(path: path) { mind.push($0) }
         if follower == nil { fputs("lightdancer: cannot read \(path)\n", stderr) } else { print("mind: following \(path)") }
-    case .test:
-        stage.perform(synthSource())
+    case .top:
+        let top = Top()
+        stage.perform { dt in top.advance(dt: dt) }
+        watch = MachineWatch { top.push($0) }
     }
 }
 
