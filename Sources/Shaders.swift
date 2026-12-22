@@ -29,6 +29,7 @@ inline float3 lin2srgb(float3 c) {
     return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308);
 }
 inline float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+inline float peak(float3 c) { return max(max(c.r, c.g), c.b); }
 
 // The curated loop: amber, rose, violet, blue, cyan, mint, back to amber.
 // Linear RGB values, interpolated in linear light.
@@ -44,6 +45,13 @@ float3 palette(float h) {
     f = f * f * (3.0 - 2.0 * f);
     return mix(PAL[i], PAL[i + 1], f);
 }
+
+// The film look (--dance film). Calibration knobs: all in seconds, screen widths or 1080p pixels.
+constant float FILM_ROW = 6.0;                         // scan line pitch, pixels at 1080p
+constant float2 FILM_DRIFT = float2(0.02, 0.30);      // streak speed: widths/s at the centre, plus this per width out
+constant float2 FILM_TAU = float2(0.15, 2.5);         // a streak drops fast to its line's level (.x s), then lingers (.y s)
+constant float2 FILM_FEED = float2(0.3, 0.5);         // light above .x seeds a streak, at .y of the excess
+constant float FILM_LEVEL = 0.25;                      // the level a streak settles at, before each line's own sensitivity
 
 // ---------------------------------------------------------------- field step
 struct FieldParams {
@@ -104,7 +112,7 @@ struct LightParams {
     float4 c;  // snap, treble, centroid, clarity
     float4 d;  // hue, presence, age, frame bits
     float4 r0, r1, r2, r3;  // rings: (age s, strength, 0, 0)
-    float4 e;    // reach R
+    float4 e;    // reach R, loudness smoothed over 1.5 s, film look (0 or 1), 0
     float4 wob;  // wobble phases
 };
 
@@ -142,6 +150,13 @@ fragment float4 fs_light(VOut in [[stage_in]],
     float2 p = (uv - 0.5) * asp;
     float r = length(p);
 
+    // Film look: the picture is a 2.39:1 strip, the body is squeezed to fit it, and light streams sideways.
+    bool film = P.e.z > 0.5;
+    float pic = film ? min(1.0, aspect / 2.39) : 1.0;   // picture height / screen height
+    float2 pb = float2(p.x, p.y / pic);                  // body coordinates
+    float rb = length(pb);
+    float rr = film ? abs(p.x) : r;                      // a kick leaves as a ring, or on film as two upright bars
+
     // Rings: the pulse escaping into the void.
     float ring = 0.0;
     float4 rk[4] = { P.r0, P.r1, P.r2, P.r3 };
@@ -149,11 +164,12 @@ fragment float4 fs_light(VOut in [[stage_in]],
         float tt = rk[i].x, hit = rk[i].y;
         float rad = 0.04 + 0.75 * pow(tt, 0.8);
         float w = 0.02 + 0.05 * tt;
-        float x = (r - rad) / w;
+        float x = (rr - rad) / w;
         ring += hit * exp(-2.2 * tt) * exp(-x * x);
     }
-    float2 dir = p / max(r, 1e-4);
+    float2 dir = film ? float2(sign(p.x), 0.0) : p / max(r, 1e-4);
     float2 uvS = uv + dir * (0.008 * ring) / asp;
+    if (film) uvS.y = 0.5 + (uvS.y - 0.5) / pic;
 
     // The field and its phase gradient, from derivatives of the complex value (never of the angle).
     float2 A = sampleA(fld, uvS);
@@ -183,9 +199,14 @@ fragment float4 fs_light(VOut in [[stage_in]],
     e *= 1.0 + 0.3 * ring;
     // Fade toward the irregular edge: no outline, the outermost threads are faint.
     float R = P.e.x;
-    float wobble = dot(float4(0.5, 0.4, 0.3, 0.2), cos(float4(2.0, 3.0, 4.0, 5.0) * atan2(p.y, p.x) + P.wob));
-    float rw = r * (1.0 + 0.30 * wobble);
+    float wobble = dot(float4(0.5, 0.4, 0.3, 0.2), cos(float4(2.0, 3.0, 4.0, 5.0) * atan2(pb.y, pb.x) + P.wob));
+    float rw = rb * (1.0 + 0.30 * wobble);
     e *= 0.1 + 0.9 * (1.0 - smoothstep(0.2, 1.0, rw / max(R, 1e-3)));
+    if (film) {
+        float tri = abs(fract(pos.y / (FILM_ROW * s)) - 0.5) * 2.0;   // 0 on a scan line, 1 between two
+        e *= mix(1.0, 0.3, smoothstep(0.35, 0.75, tri));
+        e *= 1.0 - smoothstep(0.40, 0.5, abs(uvS.y - 0.5));          // a large body fades into the picture's edge
+    }
 
     // Colour
     float q = g * res.y / 540.0;                  // wavenumber in field units (radians per cell)
@@ -196,21 +217,47 @@ fragment float4 fs_light(VOut in [[stage_in]],
     float centreLine = core * core * core * core;   // only the very centre of a thread goes white
     float3 hot = mix(col, float3(1.0), 0.4 * centreLine * smoothstep(0.55, 0.95, lvl));
     float ember = (1.0 - presence) * (0.75 + 0.25 * sin(6.2831853 * 0.1 * time)) * (0.16 * exp(-r * r / 0.0012) + 0.015 * exp(-r * r / 0.02));
+    if (film) {
+        hot = mix(col, float3(1.0), 0.35 * centreLine);               // threads run white-hot at the core
+        // At rest the ember sits on a hairline: the empty gate.
+        ember += (1.0 - presence) * 0.05 * exp(-p.y * p.y / (0.0025 * 0.0025)) * exp(-p.x * p.x / 0.08);
+    }
     float3 E = hot * e + col * ember;
 
     // Afterglow: the previous light, drawn slightly toward the centre so it streams outward.
     float tau = mix(0.12, 0.05, lvl);
     float2 uvP = 0.5 + (uv - 0.5) * (1.0 - (0.04 + 0.10 * lvl) * dt);
     float3 Lp = prev.sample(smp, uvP, level(0)).rgb * exp(-dt / tau);
+    if (film) {
+        // The previous light slides outward along its own row (screen widths per second) and outlives the
+        // music by seconds, so each row keeps a record of what crossed the body's edge, in the opposite colour.
+        // Every scan line is its own track: some run faster, a few are far more sensitive.
+        float qx = uv.x - 0.5;
+        uint row = uint(pos.y / (FILM_ROW * s));
+        float fast = u01(pcg(row)), keen = u01(pcg(row + 977u));
+        float sx = pos.x - 0.5 - sign(qx) * (FILM_DRIFT.x + FILM_DRIFT.y * abs(qx)) * (0.6 + 0.8 * fast) * dt * res.x;
+        int x0 = int(floor(sx)), xm = int(res.x) - 1;
+        float4 t0 = prev.read(uint2(uint(clamp(x0, 0, xm)), uint(pos.y)));
+        float4 t1 = prev.read(uint2(uint(clamp(x0 + 1, 0, xm)), uint(pos.y)));
+        // Alpha marks light that was emitted last frame, not carried: only its bright cores become streak.
+        // Each texel is converted before the two are blended, so a thread's own colour never leaks into its streak.
+        float3 cool = palette(hp + 0.5);
+        float3 c0 = t0.a > 0.5 ? max(peak(t0.rgb) - FILM_FEED.x, 0.0) * FILM_FEED.y * cool : t0.rgb;
+        float3 c1 = t1.a > 0.5 ? max(peak(t1.rgb) - FILM_FEED.x, 0.0) * FILM_FEED.y * cool : t1.rgb;
+        Lp = mix(c0, c1, sx - floor(sx));
+        // Beside a thread the streak is a bright fringe; it falls quickly to its line's level and lingers there.
+        float m = peak(Lp), settle = FILM_LEVEL * (0.1 + 2.0 * keen * keen * keen);
+        Lp *= max(m * exp(-dt / FILM_TAU.x), min(m, settle) * exp(-dt / FILM_TAU.y)) / max(m, 1e-6);
+    }
     float3 L = max(E, Lp);
     if (!all(isfinite(L))) L = float3(0.0);
-    return float4(min(L, 64.0), 1.0);
+    return float4(min(L, 64.0), film && luma(Lp) > luma(E) ? 0.0 : 1.0);
 }
 
 // ---------------------------------------------------------------- present
 struct PresentParams {
     float4 a;   // width, height, time, debug
-    float4 b;   // hue, presence, 0, frame bits
+    float4 b;   // hue, presence, film look (0 or 1), frame bits
     float4 f0, f1, f2;   // twelve features for the meters
     float4 r0, r1, r2, r3;   // rings (age s, strength)
 };
@@ -241,10 +288,21 @@ fragment float4 fs_present(VOut in [[stage_in]],
     float2 p = (uv - 0.5) * float2(res.x / res.y, 1.0);
     float r = length(p);
 
+    bool film = P.b.z > 0.5;
     float3 c = Ltex.sample(smp, uv, level(0)).rgb;
-    float3 bloom = 0.45 * Ltex.sample(smp, uv, level(1)).rgb + 0.30 * Ltex.sample(smp, uv, level(2)).rgb
-                 + 0.15 * Ltex.sample(smp, uv, level(3)).rgb + 0.07 * Ltex.sample(smp, uv, level(4)).rgb
-                 + 0.03 * Ltex.sample(smp, uv, level(5)).rgb;
+    float3 l1 = Ltex.sample(smp, uv, level(1)).rgb, l2 = Ltex.sample(smp, uv, level(2)).rgb;
+    float3 l3 = Ltex.sample(smp, uv, level(3)).rgb, l4 = Ltex.sample(smp, uv, level(4)).rgb;
+    float3 l5 = Ltex.sample(smp, uv, level(5)).rgb;
+    float3 bloom = 0.45 * l1 + 0.30 * l2 + 0.15 * l3 + 0.07 * l4 + 0.03 * l5;
+    if (film) {
+        // An old lens on film stock: colours fringe sideways, focus is a little soft, and highlights
+        // wear the red glow film gives them (halation).
+        float2 d = uv - 0.5;
+        c.r = Ltex.sample(smp, 0.5 + d * float2(1.004, 1.0), level(0)).r;
+        c.b = Ltex.sample(smp, 0.5 + d * float2(0.996, 1.0), level(0)).b;
+        c = mix(c, l1, 0.3);
+        c += 0.2 * float3(0.9, 0.22, 0.05) * (0.5 * l3 + 0.3 * l4 + 0.2 * l5);
+    }
     c += 0.4 * bloom;
 
     // Ghost of each kick escaping into the void: a thin faint ring, added after the afterglow so it leaves no trail.
@@ -252,9 +310,10 @@ fragment float4 fs_present(VOut in [[stage_in]],
     float4 rk[4] = { P.r0, P.r1, P.r2, P.r3 };
     for (int i = 0; i < 4; i++) {
         float tt = rk[i].x, hit = rk[i].y;
-        float gx = (r - (0.04 + 0.75 * pow(tt, 0.8))) / (0.008 + 0.02 * tt);
+        float gx = ((film ? abs(p.x) : r) - (0.04 + 0.75 * pow(tt, 0.8))) / (0.008 + 0.02 * tt);
         ghost += 0.02 * hit * exp(-2.5 * tt) * exp(-gx * gx);
     }
+    if (film) ghost *= 2.0 * exp(-p.y * p.y / 0.05);   // a bar of light, not a ruled line
     c += ghost * palette(hue + 0.68 + 0.05 * r);
 
     // The void is never empty: fog in the complementary hue.
@@ -267,6 +326,9 @@ fragment float4 fs_present(VOut in [[stage_in]],
     float mx = max(max(c.r, c.g), c.b);       // hue-preserving soft shoulder on the max channel
     c *= (1.0 - exp(-1.3 * mx)) / max(mx, 1e-6);
     c *= 1.0 - 0.25 * r * r;                  // vignette
+
+    bool bar = film && abs(uv.y - 0.5) > 0.5 * min(1.0, res.x / res.y / 2.39);   // letterbox
+    if (bar) c = float3(0.0);
 
     // Meters (debug): the twelve features, lower left.
     if (P.a.w > 0.5) {
@@ -285,7 +347,7 @@ fragment float4 fs_present(VOut in [[stage_in]],
     // Grain (24 Hz) and dither, in display space so it is the size it claims to be.
     uint tf = uint(time * 24.0);
     uint2 px = uint2(pos);
-    float grain = (u01(hash3(px.x, px.y, tf + 7919u)) - 0.5) * 2.0 * 1.5 / 255.0;
+    float grain = (u01(hash3(px.x, px.y, tf + 7919u)) - 0.5) * 2.0 * (film ? (bar ? 0.0 : 4.0) : 1.5) / 255.0;
     float dith = (u01(hash3(px.x, px.y, frame)) + u01(hash3(px.y, px.x, frame + 1u)) - 1.0) * 0.5 / 255.0;
     float3 cs = clamp(lin2srgb(c) + grain + dith, 0.0, 1.0);
     return float4(srgb2lin(cs), 1.0);
